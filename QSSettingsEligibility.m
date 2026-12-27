@@ -143,6 +143,7 @@ static NSDictionary<NSString *, NSNumber *> *QSNativeSnapshot(BOOL *complete) {
 
 @interface QSSettingsEligibility ()
 - (void)requestRefresh;
+- (void)requestRefreshForDemand:(BOOL)demand;
 - (void)observeApplicationChanges;
 - (void)applicationModelChanged;
 @end
@@ -153,6 +154,7 @@ static NSDictionary<NSString *, NSNumber *> *QSNativeSnapshot(BOOL *complete) {
     NSTimeInterval _snapshotTime;
     NSTimeInterval _lastAttempt;
     BOOL _hasSnapshot;
+    BOOL _hasCompleteSnapshot;
     BOOL _enabled;
     BOOL _refreshPending;
     BOOL _refreshAgain;
@@ -183,6 +185,7 @@ static NSDictionary<NSString *, NSNumber *> *QSNativeSnapshot(BOOL *complete) {
     _generation++;
     _snapshot = @{};
     _hasSnapshot = NO;
+    _hasCompleteSnapshot = NO;
     _snapshotTime = 0;
 }
 
@@ -202,10 +205,6 @@ static NSDictionary<NSString *, NSNumber *> *QSNativeSnapshot(BOOL *complete) {
     BOOL refresh = NO;
     QSSettingsEligibilityState state = QSSettingsEligibilityUnknown;
     @synchronized (self) {
-        if (_hasSnapshot && NSProcessInfo.processInfo.systemUptime - _snapshotTime >= QSEligibilityFreshness) {
-            [self retireSnapshot];
-            _automaticRetries = QSEligibilityAutomaticRetries;
-        }
         if (generation) *generation = _generation;
         BOOL validBundleID = QSValidBundleIdentifier(bundleID);
         // Never consult cached positives or request discovery for Apple targets.
@@ -213,10 +212,11 @@ static NSDictionary<NSString *, NSNumber *> *QSNativeSnapshot(BOOL *complete) {
         if (_enabled && validBundleID) {
             NSNumber *value = _snapshot[bundleID];
             if (_hasSnapshot && value) state = (QSSettingsEligibilityState)value.unsignedIntegerValue;
-            refresh = !_hasSnapshot;
+            refresh = !_hasCompleteSnapshot
+                || NSProcessInfo.processInfo.systemUptime - _snapshotTime >= QSEligibilityFreshness;
         }
     }
-    if (refresh) [self requestRefresh];
+    if (refresh) [self requestRefreshForDemand:YES];
     return state;
 }
 
@@ -227,10 +227,22 @@ static NSDictionary<NSString *, NSNumber *> *QSNativeSnapshot(BOOL *complete) {
 }
 
 - (void)requestRefresh {
+    [self requestRefreshForDemand:NO];
+}
+
+- (void)requestRefreshForDemand:(BOOL)demand {
     NSUInteger generation;
     NSTimeInterval delay;
     @synchronized (self) {
         if (!_enabled) return;
+        if (demand) {
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            // Recheck under the monitor in case another lookup already refreshed.
+            if (_refreshPending || (_hasCompleteSnapshot && now - _snapshotTime < QSEligibilityFreshness)
+                || (_lastAttempt > 0 && now - _lastAttempt < QSEligibilityRetryDelay)) return;
+            // A later lookup can start a new bounded cycle after retries end.
+            if (_automaticRetries == 0) _automaticRetries = QSEligibilityAutomaticRetries;
+        }
         if (_refreshPending) {
             if (_pendingGeneration != _generation) _refreshAgain = YES;
             return;
@@ -254,17 +266,32 @@ static NSDictionary<NSString *, NSNumber *> *QSNativeSnapshot(BOOL *complete) {
             }
             BOOL retry = NO;
             @synchronized (self) {
-                if (snapshot && self->_enabled && generation == self->_generation) {
-                    self->_snapshot = snapshot;
-                    self->_snapshotTime = NSProcessInfo.processInfo.systemUptime;
-                    self->_hasSnapshot = YES;
+                if (current && self->_enabled && generation == self->_generation) {
+                    // A partial cold result can expose explicit states. Once a
+                    // complete inventory exists, only a complete result replaces it.
+                    if (snapshot && (complete || (!self->_hasCompleteSnapshot && snapshot.count > 0))) {
+                        if (![self->_snapshot isEqualToDictionary:snapshot]) {
+                            self->_generation++;
+                            self->_snapshot = snapshot;
+                        }
+                        self->_hasSnapshot = YES;
+                        if (complete) {
+                            self->_hasCompleteSnapshot = YES;
+                            self->_snapshotTime = NSProcessInfo.processInfo.systemUptime;
+                            self->_automaticRetries = 0;
+                        }
+                    }
                     if (!complete && self->_automaticRetries > 0) {
                         self->_automaticRetries--;
                         retry = YES;
                     }
+                    // Publication may advance the generation. That is not an
+                    // invalidation and must not cause another refresh.
+                } else {
+                    retry = self->_enabled;
                 }
                 self->_refreshPending = NO;
-                retry = self->_enabled && (retry || self->_refreshAgain || generation != self->_generation);
+                retry = self->_enabled && (retry || self->_refreshAgain);
                 self->_refreshAgain = NO;
             }
             if (retry) [self requestRefresh];

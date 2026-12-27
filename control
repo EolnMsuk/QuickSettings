@@ -1,6 +1,6 @@
 Package: com.eolnmsuk.quicksettings
 Name: QuickSettings
-Version: 1.0.6
+Version: 1.1.0
 Architecture: iphoneos-arm
 Depends: firmware (>= 15.0), mobilesubstrate, preferenceloader
 Description: Open a supported non-Apple app's Settings page from its Home Screen context menu.

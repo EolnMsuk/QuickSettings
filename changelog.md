@@ -1,5 +1,10 @@
 # QuickSettings Changelog
 
+## 1.1.0
+
+- Keep Settings available for confirmed apps while eligibility refreshes in the background.
+- Preserve eligibility invalidation when preferences or installed apps change.
+
 ## 1.0.6
 
 - Renamed the Home Screen shortcut to **Settings**.
