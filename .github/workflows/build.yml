@@ -58,6 +58,8 @@ jobs:
       SDK_VERSION: '16.5'
       MINIMUM_IOS: '15.0'
       VERSION: ${{ needs.metadata.outputs.version }}
+      ROOTHIDE_THEOS_REPO: 'https://github.com/roothide/theos.git'
+      ROOTHIDE_THEOS_REF: ''
     steps:
       - uses: actions/checkout@v4
         with:
@@ -74,9 +76,16 @@ jobs:
           active_theos="$stock_theos"
           if [[ "$PACKAGE_SCHEME" == roothide ]]; then
             active_theos="$RUNNER_TEMP/theos-roothide"
-            git clone --no-checkout https://github.com/roothide/theos.git "$active_theos"
-            git -C "$active_theos" checkout --detach 958fea4f779943505b15b93c88bb4db8d97b346d
-            git -C "$active_theos" submodule update --init --recursive
+            rm -rf "$active_theos"
+            if [[ -n "$ROOTHIDE_THEOS_REF" ]]; then
+              git clone --no-checkout "$ROOTHIDE_THEOS_REPO" "$active_theos"
+              git -C "$active_theos" fetch --depth 1 origin "$ROOTHIDE_THEOS_REF"
+              git -C "$active_theos" checkout --detach FETCH_HEAD
+              git -C "$active_theos" submodule update --init --recursive --depth 1
+            else
+              git clone --depth 1 --recurse-submodules --shallow-submodules \
+                "$ROOTHIDE_THEOS_REPO" "$active_theos"
+            fi
             [[ -f "$active_theos/vendor/mod/roothide/package/deb.mk" ]] || {
               echo "The RootHide scheme is missing." >&2; exit 1;
             }
